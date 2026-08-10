@@ -8,12 +8,54 @@
 
 ## 环境前提
 
+### 操作系统与 Python
+
+- **系统**：WSL2 Ubuntu 22.04 / Windows 10+
+- **Python**：3.10+（WSL 自带 `python3` 即可）
+- **内存**：4GB 以上（运行 sentence-transformers 时约需 200MB 额外内存）
+
+### 必需工具及安装说明
+
+| 工具 | 用途 | 为什么需要 |
+|------|------|-----------|
+| `jieba` | 中文分词 | 原 `_tokenize` 正则 `[^a-zA-Z0-9]+` 不认中文，jieba 是纯 Python、无依赖、15MB 的轻量分词库，能正确切分"建图"为完整词而非两个单字 |
+| `sentence-transformers` | 语义相似度 | `--semantic` 模式下替换 answer_relevancy 的 token 重叠为句嵌入余弦相似度。只在 `--semantic` 参数启用时才加载，不加参数无需安装 |
+| `requests` | HTTP 调用 | 调得到大脑检索 API 和 DeepSeek 生成 API（Python 最通用的 HTTP 库，通常已预装） |
+
+### 安装命令（推荐方式）
+
 ```bash
-# WSL Ubuntu 22.04 / Python 3.10
-pip install jieba sentence-transformers requests
+# WSL 终端执行，三条命令分别安装
+pip install jieba                  # 中文分词（15MB，零依赖，几秒完成）
+pip install sentence-transformers  # 语义模型（约 80MB，含 all-MiniLM-L6-v2）
+pip install requests               # HTTP 请求（通常已预装，此条可选）
 ```
 
-必需文件：
+### 安装验证
+
+```bash
+# 逐条确认
+python3 -c "import jieba; print(jieba.lcut('建图定位'))"     # → ['建图', '定位']
+python3 -c "import sentence_transformers; print('OK')"       # → OK
+python3 -c "import requests; print(requests.__version__)"    # → 2.x.x
+```
+
+### sentence-transformers 国内镜像设置
+
+HuggingFace 默认下载源在国内可能超时。如果 `import sentence_transformers` 卡住不动，设置国内镜像后重试：
+
+```bash
+# 永久生效：写入 ~/.bashrc
+echo 'export HF_ENDPOINT=https://hf-mirror.com' >> ~/.bashrc
+source ~/.bashrc
+
+# 或者临时生效（仅当前终端）
+export HF_ENDPOINT=https://hf-mirror.com
+```
+
+`--semantic` 脚本已内置此镜像设置，一般情况下无需手动操作。
+
+### 必需文件：
 
 | 文件 | 说明 |
 |------|------|
