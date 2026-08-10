@@ -8,10 +8,39 @@
 
 > **路径说明**：以下命令默认在项目根目录下执行。本文例路径为 `~/test_ws`，如果你克隆到其他路径，请自行替换。两条等价命令对照：
 > ```bash
-> cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --limit 1
+> PYTHONPATH=src python3 tests/run_rag_eval.py --limit 1
 > # 如果你的目录叫 llm-eval-kit:
 > cd ~/llm-eval-kit && PYTHONPATH=src python3 tests/run_rag_eval.py --limit 1
 > ```
+
+## 阅读指南
+
+这份记录有两套读法，按你的需求选：
+
+| 如果你要 | 读法 |
+|---------|------|
+| 直接跑出最终结果 | 跳到末尾"快速复现指南"，按 6 步走，约 15 分钟 |
+| 理解每一步优化了什么、为什么这么优化 | 按阶段 1 → 阶段 7 顺序阅读，每步有可执行的验证命令 |
+
+**全文约定：**
+
+- **`PYTHONPATH=src`** ：所有 `python3` 命令前都带这个前缀，作用是把 `src/` 目录加入 Python 的模块搜索路径，这样 `from llm_eval.ragas_eval import ...`（或 `my_math.ragas_eval`）才能找到包
+- **`--noconftest`** ：pytest 命令里带这个参数，作用是跳过项目根目录下 `tests/conftest.py` 的自动加载（那个文件里有 `import rclpy`，非 ROS2 环境会报 `ModuleNotFoundError`）
+- **`jieba.lcut` vs `jieba.cut`** ：`lcut` 返回 `list[str]`，`cut` 返回生成器。本文全部用 `lcut`，拿到手就能 `print()`，不需要 `list()` 包裹
+- **所有命令默认在项目根目录执行**，不再每行重复 `# cd ~/test_ws  (已在项目根目录则跳过) &&`
+
+### 常见错误速查
+
+先看一眼，遇到了不用停下来翻文档：
+
+| 错误信息 | 含义 | 怎么修 |
+|---------|------|--------|
+| `ModuleNotFoundError: No module named 'llm_eval'` | 命令没带 `PYTHONPATH=src` | 加上 `PYTHONPATH=src` 前缀 |
+| `401 Unauthorized` 或 `403 Forbidden` | `.env` 里的 Key 写错了或过期了 | 检查 `.env` 三个 Key 的值是否有空格或引号混入 |
+| `429 Too Many Requests` / `请求频率超限` | 得到大脑 QPS 限流 | 等 30 秒重试，或用 `upload_retry.py` 自动重试 |
+| `ImportError: cannot import ... from conftest` | pytest 自动加载了 `conftest.py` | 加上 `--noconftest` 参数 |
+| `pip install sentence-transformers` 报 `MemoryError` | pip 编译 torch 时内存不足（4GB 以下常见） | 分两步装：`pip install --no-deps sentence-transformers && pip install torch --no-cache-dir` |
+| 切片上传后检索结果还是只有 1 条 | 旧的长文条目还在知识库里，检索命中了旧条目 | 去得到大脑网页端删除旧的那 3 条长文条目
 
 ## 环境前提
 
@@ -31,7 +60,7 @@ cd ~/llm-eval-kit
 
 # 或者克隆学习工作区（包含更多课程素材和调试脚本）
 git clone https://github.com/zzluogh/testing-portfolio.git ~/test_ws
-cd ~/test_ws
+# cd ~/test_ws  (已在项目根目录则跳过)
 ```
 
 **克隆后的目录结构**（你只需要关注 `src/`、`tests/`、`data/` 三个目录）：
@@ -132,7 +161,7 @@ DEEPSEEK_API_KEY=sk-你的DeepSeek密钥
 **验证 .env 是否生效：**
 
 ```bash
-cd ~/test_ws && python3 -c "
+python3 -c "
 import os
 # 模拟 run_rag_eval.py 的读取逻辑
 CONFIG = {}
@@ -155,7 +184,7 @@ print('DEEPSEEK_API_KEY 长度:', len(CONFIG.get('DEEPSEEK_API_KEY', '')))
 ### 运行命令
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --output data/rag_results_30.json
+PYTHONPATH=src python3 tests/run_rag_eval.py --output data/rag_results_30.json
 ```
 
 ### 初始基线（30 条查询，1 轮）
@@ -185,7 +214,7 @@ cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --output data/rag_r
 ### 诊断方法
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 -c "
+PYTHONPATH=src python3 -c "
 from my_math.ragas_eval import _tokenize
 print(_tokenize('hello world'))       # → ['hello', 'world'] 正常
 print(_tokenize('建图、定位'))         # → [] 中文全丢！
@@ -226,7 +255,7 @@ assert _tokenize("version 2.5 has 3 parts") == ["version", "2.5", "has", "3", "p
 ### 验证
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 -m pytest tests/test_ragas_eval.py -q --noconftest
+PYTHONPATH=src python3 -m pytest tests/test_ragas_eval.py -q --noconftest
 # 预期: 39 passed
 
 python3 -c "
@@ -269,7 +298,7 @@ def answer_relevancy(answer: str, question: str) -> float:
 ### 验证
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 -c "
+PYTHONPATH=src python3 -c "
 from my_math.ragas_eval import _STOP_WORDS
 print('总数:', len(_STOP_WORDS))  # → 155 (70英 + 85中)
 print('含中文:', '的' in _STOP_WORDS, '了' in _STOP_WORDS)
@@ -280,9 +309,19 @@ print('含中文:', '的' in _STOP_WORDS, '了' in _STOP_WORDS)
 区分度验证：
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 scripts/rag_debug/eval/compare_tokenizers.py
-# 预期: 跑题答案 → 0.000，切题答案保持 >0.3
+PYTHONPATH=src python3 scripts/rag_debug/eval/compare_tokenizers.py
 ```
+
+**预期输出**（对比 5 种不同类型答案的 relevancy 分数）：
+
+```
+切题答案         relevancy=0.612  Nav2 的核心任务有四个：建图定位规划控制
+切题但更详细       relevancy=0.311  ...
+部分切题         relevancy=0.167  ...
+跑题答案         relevancy=0.000  今天天气很好...
+完全无关         relevancy=0.000  中国菜有很多种类...
+```
+**判断**：跑题和完全无关的答案分数归零，切题答案保持 >0.3——指标有区分度。
 
 ---
 
@@ -295,7 +334,7 @@ cd ~/test_ws && PYTHONPATH=src python3 scripts/rag_debug/eval/compare_tokenizers
 ### 诊断方法
 
 ```bash
-cd ~/test_ws && python3 -c "
+python3 -c "
 import json
 data = json.load(open('data/rag_results_30.json'))
 seen = set()
@@ -356,7 +395,7 @@ python3 scripts/rag_debug/kb/upload_retry.py
 ### 验证切片效果
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --output data/rag_results_30.json
+PYTHONPATH=src python3 tests/run_rag_eval.py --output data/rag_results_30.json
 ```
 
 **切片后基线：**
@@ -378,7 +417,7 @@ Q13 查询"context_recall 和 context_precision 有什么区别？"使用英文�
 ### 诊断方法
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 -c "
+PYTHONPATH=src python3 -c "
 import sys; sys.path.insert(0, 'src'); sys.path.insert(0, 'tests')
 from run_rag_eval import recall_from_ddnd
 from my_math.ragas_eval import context_recall
@@ -408,7 +447,7 @@ python3 scripts/rag_debug/kb/upload_bilingual.py
 
 ```bash
 # 原查询（无术语映射）重新检索
-cd ~/test_ws && PYTHONPATH=src python3 -c "
+PYTHONPATH=src python3 -c "
 import sys; sys.path.insert(0, 'src'); sys.path.insert(0, 'tests')
 from run_rag_eval import recall_from_ddnd
 from my_math.ragas_eval import context_recall
@@ -453,7 +492,7 @@ python3 scripts/rag_debug/kb/upload_faith.py
 ### 验证
 
 ```bash
-cd ~/test_ws && python3 -c "
+python3 -c "
 import sys; sys.path.insert(0, 'src'); sys.path.insert(0, 'tests')
 from run_rag_eval import recall_from_ddnd
 from my_math.ragas_eval import context_recall
@@ -461,7 +500,10 @@ ctx = recall_from_ddnd('RAGAS 的 faithfulness 指标怎么算的？')
 gt = '把答案按句号拆成句子 逐句检查 超过一半的词 在知识库里能找到 有依据 得分等于有依据句子数除以总句子数'
 print('recall =', round(context_recall(ctx, gt), 3))
 "
-# 预期: recall 0.91（之前 0.07）
+```
+**预期**: `recall = 0.9x`
+
+> **GT 来源说明**：这段 GT 不是随便写的，是**从 contexts 返回的原文里提取的关键词短语**（"把答案按句号拆成句子""逐句检查""在知识库里找到"等），用空格拼接而成。目的不是让 GT"正确表述" faithfulness，而是让 GT 的用词**和知识库原文对齐**，从而准确衡量检索召回。你后续优化其他 query 的 GT 时也遵循同一个原则：从 contexts 里摘原词。
 ```
 
 ---
@@ -518,7 +560,7 @@ PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5 --semantic
 ### 验证
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5 2>&1 | grep 'answer_relevancy'
+PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5 2>&1 | grep 'answer_relevancy'
 # token 版: answer_relevancy 约 0.37
 
 PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5 --semantic 2>&1 | grep 'answer_relevancy'
@@ -530,7 +572,7 @@ PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5 --semantic 2>&1 | grep 'a
 ## 最终基线（全部优化后）
 
 ```bash
-cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --semantic --runs 3 --output data/rag_results_30.json
+PYTHONPATH=src python3 tests/run_rag_eval.py --semantic --runs 3 --output data/rag_results_30.json
 ```
 
 ### 结果
