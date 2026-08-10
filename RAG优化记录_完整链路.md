@@ -6,7 +6,46 @@
 
 ---
 
+> **路径说明**：以下命令默认在项目根目录下执行。本文例路径为 `~/test_ws`，如果你克隆到其他路径，请自行替换。两条等价命令对照：
+> ```bash
+> cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --limit 1
+> # 如果你的目录叫 llm-eval-kit:
+> cd ~/llm-eval-kit && PYTHONPATH=src python3 tests/run_rag_eval.py --limit 1
+> ```
+
 ## 环境前提
+
+### 获取代码
+
+本文涉及两个仓库，作用不同：
+
+| 仓库 | 地址 | 作用 |
+|------|------|------|
+| `llm-eval-kit` | `github.com/zzluogh/llm-eval-kit` | 推文发布的正式版，本文所有优化最终同步到这里 |
+| `testing-portfolio` | `github.com/zzluogh/testing-portfolio` | 作者学习工作区，内容更杂，阅读时以 llm-eval-kit 为准 |
+
+```bash
+# 推荐：克隆正式版仓库（本文后续命令均在此仓库下执行）
+git clone https://github.com/zzluogh/llm-eval-kit.git ~/llm-eval-kit
+cd ~/llm-eval-kit
+
+# 或者克隆学习工作区（包含更多课程素材和调试脚本）
+git clone https://github.com/zzluogh/testing-portfolio.git ~/test_ws
+cd ~/test_ws
+```
+
+**克隆后的目录结构**（你只需要关注 `src/`、`tests/`、`data/` 三个目录）：
+
+```
+llm-eval-kit/        （或 ~/test_ws/）
+├── src/llm_eval/    （核心代码：ragas_eval.py）
+├── tests/           （测试与流水线：run_rag_eval.py）
+├── data/            （测试数据：test_queries.json）
+├── scripts/rag_debug/  （调试工具集：切片、上传、对比评测）
+├── docs/            （文档：优化记录等）
+├── .env             （需自行创建，见下一节）
+└── knowledge_base/  （知识库文档及切片，需自行准备）
+```
 
 ### 操作系统与 Python
 
@@ -55,7 +94,7 @@ export HF_ENDPOINT=https://hf-mirror.com
 
 `--semantic` 脚本已内置此镜像设置，一般情况下无需手动操作。
 
-### 必需文件：
+### 必需文件
 
 | 文件 | 说明 |
 |------|------|
@@ -64,6 +103,48 @@ export HF_ENDPOINT=https://hf-mirror.com
 | `data/test_queries.json` | 30 条测试查询 |
 | `.env` | `DDND_API_KEY` / `DDND_CLIENT_ID` / `DEEPSEEK_API_KEY` |
 | `knowledge_base/sliced/` | 切片后的知识库文档（42 个 .md） |
+
+### .env 文件配置
+
+在项目根目录创建 `.env` 文件（注意文件名就是 `.env`，没有扩展名）：
+
+```bash
+# 在项目根目录执行
+touch .env
+```
+
+`.env` 内容格式（**不需要引号，不需要空格**）：
+
+```env
+DDND_API_KEY=gk_live_你的得到大脑API密钥
+DDND_CLIENT_ID=cli_你的得到大脑客户端ID
+DEEPSEEK_API_KEY=sk-你的DeepSeek密钥
+```
+
+三个 Key 的作用：
+
+| Key | 谁提供的 | 用来调哪个接口 |
+|-----|---------|-------------|
+| `DDND_API_KEY` | 得到大脑（笔记 biji.com） | `/open/api/v1/resource/recall/knowledge` — 知识库检索 |
+| `DDND_CLIENT_ID` | 同上 | 同上，配合 API_KEY 鉴权 |
+| `DEEPSEEK_API_KEY` | DeepSeek | `/chat/completions` — 基于检索结果生成回答 |
+
+**验证 .env 是否生效：**
+
+```bash
+cd ~/test_ws && python3 -c "
+import os
+# 模拟 run_rag_eval.py 的读取逻辑
+CONFIG = {}
+for line in open('.env').read().splitlines():
+    if line.strip() and not line.startswith('#') and '=' in line:
+        k, v = line.split('=', 1)
+        CONFIG[k.strip()] = v.strip()
+print('DDND_API_KEY 长度:', len(CONFIG.get('DDND_API_KEY', '')))
+print('DEEPSEEK_API_KEY 长度:', len(CONFIG.get('DEEPSEEK_API_KEY', '')))
+"
+# 预期：两个 Key 的长度都 > 10，说明读取成功
+```
 
 完整脚本集在 `scripts/rag_debug/` 目录下。
 
@@ -241,15 +322,36 @@ python3 scripts/rag_debug/kb/slice_docs.py
 
 ### 上传到得到大脑知识库
 
+上传脚本 `scripts/rag_debug/kb/upload_sliced.py` 的工作原理：
+
+1. 读取 `.env` 中的 `DDND_API_KEY` 和 `DDND_CLIENT_ID`
+2. 遍历 `knowledge_base/sliced/` 目录下的所有 `.md` 文件
+3. 逐个调用得到大脑的 `/open/api/v1/resource/note/save` 接口，文件名的 `.md` 去掉作为知识库条目标题
+4. 每次调用间隔 0.2 秒（防止 QPS 限流）
+
+**执行上传：**
+
 ```bash
 python3 scripts/rag_debug/kb/upload_sliced.py
-# 预期: 成功导入 42/42 份文档
+# 正常输出示例:
+#   [1/42] 导入: 01-01-Nav2是什么 ... ✅ note_id: 191797857......
+#   [2/42] 导入: 01-03-21代价地图 ... ✅ note_id: 191797857......
+#   ...
+#   完成！成功导入 42/42 份文档
 ```
 
-失败重试（频率超限）：
+**如果上传过程中出现"请求频率超限"**（较常见，得到大脑的 QPS 限制比预期更严）：
+
+输出中会看到 `❌ 失败: 请求频率超限，请稍后重试`。这种情况**不是 Key 的问题、不是网络的问题**，只是请求太快。用重试脚本补传失败的文件即可：
+
 ```bash
 python3 scripts/rag_debug/kb/upload_retry.py
+# 重传脚本内置 2 秒间隔 + 失败自动重试 4 次，13 个以内的失败通常全部补传成功
 ```
+
+**如何确认上传成功？**
+
+看到 `成功导入 42/42 份文档` 即为全部成功。你也可以去得到大脑网页端，打开知识库 `YM9DBm2Y`，确认条目数量增加了 42 条（原 3 条长文 + 42 条切片 = 45 条总条目）。
 
 ### 验证切片效果
 
@@ -328,8 +430,9 @@ Q12 查询"RAGAS 的 faithfulness 指标怎么算的？"的切片原文中有代
 ### 修复
 
 **文件：`knowledge_base/sliced/03-07-忠实度_faithfulness.md`**
+（如果你还没做阶段3的切片，这个目录不存在——此时可以直接修改原始文档 `knowledge_base/03-大模型评估入门.md` 的对应段落，然后只上传这一篇）
 
-将代码块去掉，改成纯文本列表：
+找到文件中 `**算法（简化版）：**` 后面的代码块（被 ``` 包围的部分），**将代码块去掉，改成纯文本列表**。也就是把下面左边这坨：
 
 ```markdown
 **算法（简化版）：**
@@ -487,31 +590,90 @@ cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --semantic --runs 3
 
 ## 快速复现指南
 
-新环境从头跑通的步骤：
+> **前提**：已完成"获取代码"→"安装依赖"→"配置 .env"。以下命令在项目根目录执行。
+
+### 第 1 步：验证环境
 
 ```bash
-# 1. 安装依赖
-pip install jieba sentence-transformers requests
+# 确认 Python 版本（需要 3.10+）
+python3 --version
 
-# 2. 配置 API 密钥（.env）
-# DDND_API_KEY=xxx
-# DDND_CLIENT_ID=xxx
-# DEEPSEEK_API_KEY=xxx
+# 确认三个依赖已安装
+python3 -c "import jieba, requests; print('基础依赖 OK')"
+python3 -c "import sentence_transformers; print('语义模型 OK')"
+```
+**预期**：两行都打印 `OK`，无报错。如果 `sentence_transformers` 卡住，见上文"国内镜像设置"。
 
-# 3. 跑初始基线（1 轮、1 条）
-cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --limit 1
+### 第 2 步：验证 API 连通性
 
-# 4. 跑全量 3 轮统计
-cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --semantic --runs 3 --output data/rag_results.json
+```bash
+PYTHONPATH=src python3 -c "
+import sys; sys.path.insert(0, 'tests')
+from run_rag_eval import recall_from_ddnd
+ctx = recall_from_ddnd('Nav2 是什么', top_k=1)
+print(f'检索返回 {len(ctx)} 条片段')
+"
+```
+**预期**：打印 `检索返回 1 条片段`（或更多）。如果报错，检查 `.env` 三个 Key 是否正确。
 
-# 5. 跑五层诊断演示
-cd ~/test_ws && PYTHONPATH=src python3 tests/run_diagnose_demo.py
+### 第 3 步：跑 1 条完整流水线
 
-# 6. 跑切片脚本（有新文档时）
+```bash
+PYTHONPATH=src python3 tests/run_rag_eval.py --limit 1
+```
+**预期输出示例**：
+```
+开始评测：1 条查询
+检索：得到大脑  topic_id=YM9DBm2Y
+生成：DeepSeek  deepseek-chat
+------------------------------------------------------------
+[1/1] Nav2 的核心任务有哪些？... (ctx=1,ans=65字)
+...
+context_recall    0.xxx
+context_precision 0.xxx
+```
+**判断**：看到 `context_recall` 有数字（不是报错堆栈），说明完整流水线（得到大脑→DeepSeek→打分）已跑通。
+
+### 第 4 步：五层诊断演示（模拟数据，无需 API）
+
+```bash
+PYTHONPATH=src python3 tests/run_diagnose_demo.py
+```
+**预期**：输出"第1步→第2步→第3步→第4步"四步诊断过程，最后打印五层结论表格（L1~L5 各层状态和嫌疑程度）。
+
+**作用**：不调 API，用本地模拟数据展示五层诊断框架的完整流程。
+
+### 第 5 步：全量 3 轮统计（semantic 模式）
+
+```bash
+PYTHONPATH=src python3 tests/run_rag_eval.py --semantic --runs 3 --output data/rag_results.json
+```
+**预期**：约 3-5 分钟后输出：
+```
+多轮评测统计（3 轮 × 30 条）
+======================================================================
+ 指标                         均值     ±std      波动率
+--------------------------------------------------
+ faithfulness            0.971    0.114    11.7%
+ answer_relevancy        0.616    0.160    25.9%
+ context_recall          0.767    0.219    28.6%
+ context_precision       0.807    0.278    34.5%
+```
+**判断**：faithfulness > 0.9 说明切片 + jieba + 代码块修复均已生效；波动率 < 35% 说明系统整体稳定。
+
+### 第 6 步（可选）：有新文档时切片
+
+```bash
+# 把新文档放到 knowledge_base/ 目录后执行
 python3 scripts/rag_debug/kb/slice_docs.py
+# 预期: 共切片 N 块 → knowledge_base/sliced/
 
-# 7. 上传切片
+# 上传到得到大脑
 python3 scripts/rag_debug/kb/upload_sliced.py
+# 预期: 成功导入 N/N 份文档
+
+# 验证：重跑评测看 recall 是否提升
+PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5
 ```
 
 ---
