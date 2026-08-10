@@ -1,0 +1,489 @@
+# RAG 五层诊断框架 — 完整优化记录
+
+> 日期：2026-08-09
+> 关联推文：[RAG 测试别只看一个分数：我用五层定位法挖出了 recall 低的真正原因](https://zhuanlan.zhihu.com/p/2068755831278006970)
+> 对应仓库：`github.com/zzluogh/llm-eval-kit` | 学习仓库：`github.com/zzluogh/testing-portfolio`
+
+---
+
+## 环境前提
+
+```bash
+# WSL Ubuntu 22.04 / Python 3.10
+pip install jieba sentence-transformers requests
+```
+
+必需文件：
+
+| 文件 | 说明 |
+|------|------|
+| `src/llm_eval/ragas_eval.py` | RAGAS 4 指标评测引擎 |
+| `tests/run_rag_eval.py` | DDND + DeepSeek 评测流水线 |
+| `data/test_queries.json` | 30 条测试查询 |
+| `.env` | `DDND_API_KEY` / `DDND_CLIENT_ID` / `DEEPSEEK_API_KEY` |
+| `knowledge_base/sliced/` | 切片后的知识库文档（42 个 .md） |
+
+完整脚本集在 `scripts/rag_debug/` 目录下。
+
+---
+
+## 阶段 0：初始状态
+
+### 运行命令
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --output data/rag_results_30.json
+```
+
+### 初始基线（30 条查询，1 轮）
+
+| 指标 | 值 | 问题 |
+|------|-----|------|
+| faithfulness | 0.350 | 模型好像在编造 |
+| answer_relevancy | 0.415 | 偏低 |
+| context_recall | **0.393** | 检索几乎捞不到正文 |
+| context_precision | 1.000 | 假象（只返回 1 条） |
+| 幻觉率 | 63% | |
+
+### 诊断发现（五层框架 L2 检索层）
+
+得到大脑知识库里有 3 篇长文档，检索永远只返回文档头部（标题+概述），正文内容（如"DWB 控制器怎么工作"）从不出现。这是 `context_recall` 低的根因。
+
+**结论：不是文档不够，是每次检索只命中"整块文档的开头"。**
+
+---
+
+## 阶段 1：修复 _tokenize 支持中文（jieba 分词）
+
+### 问题
+
+`ragas_eval.py` 的 `_tokenize` 函数使用正则 `[^a-zA-Z0-9]+` 切分文本，中文字符全部被当作分隔符丢弃。中文 GT 进入分词后返回空列表，导致 `context_recall` 强制为 0。
+
+### 诊断方法
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 -c "
+from my_math.ragas_eval import _tokenize
+print(_tokenize('hello world'))       # → ['hello', 'world'] 正常
+print(_tokenize('建图、定位'))         # → [] 中文全丢！
+"
+```
+
+追查路径：`context_recall` → GT 分词 → `_tokenize` → 正则不认中文。
+
+### 修复
+
+**文件：`src/llm_eval/ragas_eval.py`，替换 `_tokenize` 函数**
+
+```python
+import jieba
+import re
+
+def _tokenize(text: str) -> List[str]:
+    """中英混合分词: jieba + 小写 + 去纯标点空白"""
+    tokens = []
+    for t in jieba.lcut(text):
+        t = t.lower().strip()
+        if not t:
+            continue
+        if re.search(r'[a-z0-9\u4e00-\u9fff]', t):
+            tokens.append(t)
+    return tokens
+```
+
+**同步更新 `tests/test_ragas_eval.py` 第 36 行**（jieba 保持 `2.5` 为一个 token 而非拆成 `2`+`5`）：
+
+```python
+# 改前
+assert _tokenize("version 2.5 has 3 parts") == ["version", "2", "5", "has", "3", "parts"]
+# 改后
+assert _tokenize("version 2.5 has 3 parts") == ["version", "2.5", "has", "3", "parts"]
+```
+
+### 验证
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 -m pytest tests/test_ragas_eval.py -q --noconftest
+# 预期: 39 passed
+
+python3 -c "
+from my_math.ragas_eval import _tokenize
+print(_tokenize('建图、定位'))  # → ['建图', '定位']
+"
+```
+
+---
+
+## 阶段 2：添加中文停用词 + 修复 answer_relevancy 区分度
+
+### 问题
+
+`answer_relevancy` 用余弦相似度比较问题和答案的 token 重叠，但没过滤停用词。跑题答案"今天天气很好"因为虚词"了""很好"产生虚假重叠，得分 0.13——与切题答案区分度不足。
+
+### 修复
+
+**文件：`src/llm_eval/ragas_eval.py`**
+
+**2.1 在 `_STOP_WORDS` 集合末尾（第 33 行 `}` 前）添加 85 个中文停用词：**
+
+```python
+    "的", "了", "是", "在", "有", "和", "就", "不", "都", "而",
+    "及", "与", "着", "或", "一个", "没有", "我们", "你们", "他们",
+    "什么", "怎么", "如何", "为什么", "因为", "所以", "但是", "然而",
+    "可以", "能够", "应该", "需要", "可能", "已经", "还是", "或者",
+    # ... (完整列表见源码)
+```
+
+**2.2 修改 `answer_relevancy` 函数（第 265 行），启用停用词过滤：**
+
+```python
+def answer_relevancy(answer: str, question: str) -> float:
+    q_tokens = [t for t in _tokenize(question) if t not in _STOP_WORDS]
+    a_tokens = [t for t in _tokenize(answer) if t not in _STOP_WORDS]
+    return _cosine_similarity(q_tokens, a_tokens)
+```
+
+### 验证
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 -c "
+from my_math.ragas_eval import _STOP_WORDS
+print('总数:', len(_STOP_WORDS))  # → 155 (70英 + 85中)
+print('含中文:', '的' in _STOP_WORDS, '了' in _STOP_WORDS)
+"
+# 预期: 总数: 155 含中文: True True
+```
+
+区分度验证：
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 scripts/rag_debug/eval/compare_tokenizers.py
+# 预期: 跑题答案 → 0.000，切题答案保持 >0.3
+```
+
+---
+
+## 阶段 3：知识库切片（解决 L2 检索层根因）
+
+### 问题
+
+30 条查询的检索结果只有 3 种不同的 context（对应 3 篇长文的开头），正文中的 DWB、RPP、AMCL、RecoveryNode 等概念从不出现。
+
+### 诊断方法
+
+```bash
+cd ~/test_ws && python3 -c "
+import json
+data = json.load(open('data/rag_results_30.json'))
+seen = set()
+for d in data:
+    for c in d['contexts']:
+        seen.add(c[:40])
+print(f'{len(seen)} 种不同片段')  # → 3
+for s in seen:
+    print(s)
+"
+```
+
+### 修复：切片脚本
+
+**文件：`scripts/rag_debug/kb/slice_docs.py`**
+
+```bash
+# 执行切片
+python3 scripts/rag_debug/kb/slice_docs.py
+# 输出: 42 块切片 → knowledge_base/sliced/
+```
+
+切片规则：按 `##` 和 `###` 标题切分，跳过没有正文的空壳块，主标题保留在每块开头。
+
+### 上传到得到大脑知识库
+
+```bash
+python3 scripts/rag_debug/kb/upload_sliced.py
+# 预期: 成功导入 42/42 份文档
+```
+
+失败重试（频率超限）：
+```bash
+python3 scripts/rag_debug/kb/upload_retry.py
+```
+
+### 验证切片效果
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --output data/rag_results_30.json
+```
+
+**切片后基线：**
+
+| 指标 | 切片前 | 切片后 | 变化 |
+|------|--------|--------|------|
+| faithfulness | 0.350 | 0.941 | ▲ |
+| context_recall | 0.393 | 0.760 | ▲ |
+| 幻觉率 | 63% | 0% | ▲ |
+
+---
+
+## 阶段 4：双语标题修复中英文检索不匹配
+
+### 问题
+
+Q13 查询"context_recall 和 context_precision 有什么区别？"使用英文术语，但知识库切片标题是纯中文"上下文召回率"、"上下文精确率"，检索无法跨中英文命中 → recall=0.13。
+
+### 诊断方法
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 -c "
+import sys; sys.path.insert(0, 'src'); sys.path.insert(0, 'tests')
+from run_rag_eval import recall_from_ddnd
+from my_math.ragas_eval import context_recall
+ctx = recall_from_ddnd('context_recall 和 context_precision 有什么区别？')
+print('返回', len(ctx), '条')
+print(context_recall(ctx, 'recall 衡量标准答案信息被检索捞回来多少 precision 衡量检索结果里有多少条真正相关'))
+"
+# 预期: recall 约 0.13
+```
+
+### 修复：重命名切片文件
+
+```bash
+cd knowledge_base/sliced/
+mv 03-07-忠实度.md         03-07-忠实度_faithfulness.md
+mv 03-08-上下文召回率.md    03-08-上下文召回率_context_recall.md
+mv 03-09-上下文精确率.md    03-09-上下文精确率_context_precision.md
+mv 03-10-答案相关性.md      03-10-答案相关性_answer_relevancy.md
+```
+
+上传双语切片：
+```bash
+python3 scripts/rag_debug/kb/upload_bilingual.py
+```
+
+### 验证
+
+```bash
+# 原查询（无术语映射）重新检索
+cd ~/test_ws && PYTHONPATH=src python3 -c "
+import sys; sys.path.insert(0, 'src'); sys.path.insert(0, 'tests')
+from run_rag_eval import recall_from_ddnd
+from my_math.ragas_eval import context_recall
+ctx = recall_from_ddnd('context_recall 和 context_precision 有什么区别？')
+gt = 'recall 衡量标准答案里的信息被检索捞回来多少 precision 衡量检索结果里有多少条是真正相关的'
+print('recall =', round(context_recall(ctx, gt), 3))
+"
+# 预期: recall 0.73（之前 0.13）
+```
+
+---
+
+## 阶段 5：修复代码块被召回截断（Q12 faithfulness）
+
+### 问题
+
+Q12 查询"RAGAS 的 faithfulness 指标怎么算的？"的切片原文中有代码块（\`\`\`），但得到大脑检索接口返回时把代码块内容截掉了——"算法（简化版）："后面直接跳到"使用真实 RAGAS 时的区别"，算法描述丢失。
+
+### 修复
+
+**文件：`knowledge_base/sliced/03-07-忠实度_faithfulness.md`**
+
+将代码块去掉，改成纯文本列表：
+
+```markdown
+**算法（简化版）：**
+
+1. 把答案按句号拆成句子
+2. 逐句检查：这句里超过一半的词能在知识库里找到吗？
+3. 能找到即判定为有依据；找不到即判定为无依据（可能是幻觉）
+4. 得分 = 有依据的句子数 除以 总句子数
+
+例如：答案 = "ROS2 用 DDS 通信。它还支持强化学习。"——知识库里能找到 ROS2、DDS、通信...
+```
+
+重传文件：
+```bash
+python3 scripts/rag_debug/kb/upload_faith.py
+```
+
+### 验证
+
+```bash
+cd ~/test_ws && python3 -c "
+import sys; sys.path.insert(0, 'src'); sys.path.insert(0, 'tests')
+from run_rag_eval import recall_from_ddnd
+from my_math.ragas_eval import context_recall
+ctx = recall_from_ddnd('RAGAS 的 faithfulness 指标怎么算的？')
+gt = '把答案按句号拆成句子 逐句检查 超过一半的词 在知识库里能找到 有依据 得分等于有依据句子数除以总句子数'
+print('recall =', round(context_recall(ctx, gt), 3))
+"
+# 预期: recall 0.91（之前 0.07）
+```
+
+---
+
+## 阶段 6：评测流水线增强（--limit / --output / --runs）
+
+### 新增功能
+
+**文件：`tests/run_rag_eval.py`**
+
+| 参数 | 作用 |
+|------|------|
+| `--limit N` | 只跑前 N 条（省 API 调用） |
+| `--output FILE` | 结果保存为 JSON（含 contexts/answer/scores） |
+| `--runs N` | 重复 N 轮，输出均值±标准差 + 波动最大 query 排名 |
+
+### 使用示例
+
+```bash
+# 3 轮全量统计
+PYTHONPATH=src python3 tests/run_rag_eval.py --runs 3 --output data/rag_results_30.json
+
+# 输出格式:
+#   指标                均值     ±std      波动率
+#   faithfulness        0.984    0.066     6.7%
+#   context_recall      0.766    0.220    28.7%
+#   ...
+#   QID  问题                           recall波动(范围)     faith波动(范围)
+#   Q27  rosbag2 怎么做回归测试？        0.74~0.74           0.80~1.00
+```
+
+---
+
+## 阶段 7：语义版 answer_relevancy（--semantic）
+
+### 问题
+
+Token 版 `answer_relevancy` 使用余弦相似度比较问题和答案的 token 重叠，答案长度天然拖累分数（均值 0.37）。真实切题度被低估约一倍。
+
+### 修复
+
+**文件：`tests/run_rag_eval.py`**
+
+添加 `--semantic` 参数，启用时会用 `sentence-transformers` 的 `all-MiniLM-L6-v2` 模型（80MB）替换 `answer_relevancy`：
+
+```bash
+# 国内 HuggingFace 需镜像（脚本已自动设置）
+export HF_ENDPOINT=https://hf-mirror.com
+
+# 首次运行自动下载模型
+PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5 --semantic
+```
+
+### 验证
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5 2>&1 | grep 'answer_relevancy'
+# token 版: answer_relevancy 约 0.37
+
+PYTHONPATH=src python3 tests/run_rag_eval.py --limit 5 --semantic 2>&1 | grep 'answer_relevancy'
+# semantic 版: answer_relevancy 约 0.62
+```
+
+---
+
+## 最终基线（全部优化后）
+
+```bash
+cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --semantic --runs 3 --output data/rag_results_30.json
+```
+
+### 结果
+
+| 指标 | 初始 | 最终 | 提升 |
+|------|------|------|------|
+| faithfulness | 0.350 | **0.971** | ▲ 177% |
+| answer_relevancy | 0.415 | **0.616** | ▲ 48%（token→semantic） |
+| context_recall | 0.393 | **0.767** | ▲ 95% |
+| context_precision | 1.000 | 0.807 | 降到真实值 |
+| 幻觉率 | 63% | ~2% | ▲ |
+
+### 波动率（3 轮 × 30 条）
+
+| 指标 | 波动率 | 判断 |
+|------|--------|------|
+| faithfulness | 11.7% | 稳定 |
+| answer_relevancy | 25.9% | 可接受 |
+| context_recall | 28.6% | 偶发检索抖动 |
+| context_precision | 34.5% | 检索返回数有波动 |
+
+---
+
+## 完整文件清单
+
+### 核心代码
+
+| 文件 | 改动说明 |
+|------|---------|
+| `src/llm_eval/ragas_eval.py` | jieba 分词 + 中文停用词 + answer_relevancy 停用词过滤 |
+| `tests/test_ragas_eval.py` | test_numbers 适配 jieba |
+| `tests/run_rag_eval.py` | `--limit` `--output` `--runs` `--semantic` |
+| `tests/rag_diagnose_data.py` | 30 条中文查询 + 3 篇知识库模拟文档 |
+| `tests/run_diagnose_demo.py` | 五层诊断一键演示 |
+| `data/test_queries.json` | 30 条真实查询（Q12 GT 已优化） |
+
+### 调试脚本（`scripts/rag_debug/`）
+
+| 目录 | 脚本 | 用途 |
+|------|------|------|
+| `kb/` | `slice_docs.py` `upload_*.py` | 切片、上传 |
+| `eval/` | `compare_relevancy.py` `compare_tokenizers.py` `compare_recall.py` `test_sbert.py` | 对比评测 |
+| `diagnosis/` | `diagnose_recall.py` | recall 归因诊断 |
+| `bug_repro/` | `proof_anomaly.py` `article_bug_demo.py` `debug_faithfulness.py` | Bug 复现 |
+| `gt_optimize/` | `optimize_gt.py` | GT 优化 |
+| `pipeline/` | `quick_pipeline.py` | 快速验证流水线 |
+
+### 知识库切片
+
+| 文件 | 说明 |
+|------|------|
+| `knowledge_base/sliced/*.md` | 42 个切片文件（已上传到得到大脑） |
+| `knowledge_base/01~03-*.md` | 原始 3 篇长文 |
+| `knowledge_base/得到大脑API需求清单.md` | API 需求说明 |
+
+---
+
+## 快速复现指南
+
+新环境从头跑通的步骤：
+
+```bash
+# 1. 安装依赖
+pip install jieba sentence-transformers requests
+
+# 2. 配置 API 密钥（.env）
+# DDND_API_KEY=xxx
+# DDND_CLIENT_ID=xxx
+# DEEPSEEK_API_KEY=xxx
+
+# 3. 跑初始基线（1 轮、1 条）
+cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --limit 1
+
+# 4. 跑全量 3 轮统计
+cd ~/test_ws && PYTHONPATH=src python3 tests/run_rag_eval.py --semantic --runs 3 --output data/rag_results.json
+
+# 5. 跑五层诊断演示
+cd ~/test_ws && PYTHONPATH=src python3 tests/run_diagnose_demo.py
+
+# 6. 跑切片脚本（有新文档时）
+python3 scripts/rag_debug/kb/slice_docs.py
+
+# 7. 上传切片
+python3 scripts/rag_debug/kb/upload_sliced.py
+```
+
+---
+
+## Git 提交记录
+
+```
+testing-portfolio:
+  2f8c48f feat: --semantic 参数 (+67%)
+  3062a6e scripts: 补充调试参考脚本
+  55c4ed0 scripts: RAG调试工具集
+  2d19313 RAG 五层诊断框架：jieba + 停用词 + 流水线
+
+llm-eval-kit:
+  bb2fab9 feat: --semantic 参数 (+67%)
+  45d3a73 feat: jieba + 停用词 + 流水线 + 五层诊断
+```
