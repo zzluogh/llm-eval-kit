@@ -23,7 +23,7 @@ from llm_eval.ragas_eval import evaluate, RAGSample
 
 # 读 .env
 CONFIG = {}
-env_path = Path(__file__).resolve().parents[1] / ".env"  # 需自行创建或设置环境变量
+env_path = Path(__file__).resolve().parents[1] / ".env"
 if env_path.exists():
     for line in env_path.read_text().splitlines():
         line = line.strip()
@@ -89,9 +89,30 @@ def main():
                         help='评测结果保存路径 (JSON)')
     parser.add_argument('--runs', type=int, default=1,
                         help='重复评测 N 轮，输出均值±标准差（默认1轮）')
+    parser.add_argument('--semantic', action='store_true',
+                        help='启用语义相似度版 answer_relevancy（需 sentence-transformers）')
     args = parser.parse_args()
 
-    queries_path = Path(__file__).resolve().parent / "data" / "test_queries.json"
+    # 语义模式：替换 answer_relevancy 为 sentence-transformers 版
+    if args.semantic:
+        import os
+        os.environ.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
+        from sentence_transformers import SentenceTransformer
+        _sbert_model = SentenceTransformer('all-MiniLM-L6-v2')
+        import my_math.ragas_eval as _rag_ev
+
+        def _relevancy_semantic(answer, question):
+            emb_q = _sbert_model.encode(question)
+            emb_a = _sbert_model.encode(answer)
+            dot = float(emb_q @ emb_a)
+            nq = float(sum(emb_q ** 2) ** 0.5)
+            na = float(sum(emb_a ** 2) ** 0.5)
+            return dot / (nq * na) if nq and na else 0.0
+
+        _rag_ev.answer_relevancy = _relevancy_semantic
+        print(f'[语义模式] answer_relevancy 已切换为 sentence-transformers')
+
+    queries_path = Path(__file__).resolve().parents[1] / "data" / "test_queries.json"
     with open(queries_path) as f:
         queries = json.load(f)
 
