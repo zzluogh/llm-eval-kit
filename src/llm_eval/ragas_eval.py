@@ -18,6 +18,7 @@ import re
 import math
 from dataclasses import dataclass, field
 from typing import List, Dict, Tuple, Set
+import jieba
 
 # 英文停用词 — 在 precision / relevancy 中过滤，避免 "is" "the" 等造成假阳性
 _STOP_WORDS: Set[str] = {
@@ -29,6 +30,15 @@ _STOP_WORDS: Set[str] = {
     "to", "of", "in", "for", "on", "with", "at", "by", "from", "as",
     "into", "about", "and", "or", "not", "but", "if", "so", "no", "what",
     "how", "when", "where", "which", "who", "whom", "why",
+    "的", "了", "是", "在", "有", "和", "就", "不", "都", "而",
+    "及", "与", "着", "或", "一个", "没有", "我们", "你们", "他们", "她们",
+    "它", "这", "那", "那些", "这些", "什么", "怎么", "如何", "为什么", "因为",
+    "所以", "但是", "然而", "可以", "能够", "应该", "需要", "可能", "已经", "还是",
+    "或者", "进行", "我们", "自己", "那个", "这个", "于", "之", "其", "且",
+    "并", "对", "从", "到", "上", "下", "中", "把", "被", "让",
+    "给", "跟", "我", "你", "他", "她", "我们", "咱们", "它们", "什么",
+    "哪", "哪儿", "怎样", "怎么", "哪些", "哪个", "多少", "几", "就是", "好像",
+    "认为", "觉得", "知道", "问题", "答案",
 }
 
 
@@ -111,19 +121,29 @@ class RAGEvalResult:
 # ---------------------------------------------------------------------------
 
 def _tokenize(text: str) -> List[str]:
-    """简易分词：转小写 → 按非字母数字切分 → 过滤空串。
+    """中英混合分词: jieba 分词 + 小写 + 去空白/纯标点。
 
     Args:
-        text: 任意英文文本
+        text: 任意中英文混合文本
 
     Returns:
-        小写单词列表
+        小写 token 列表，含中文词、英文词、数字
 
     Examples:
+        >>> _tokenize("建图、定位")
+        ['建图', '定位']
         >>> _tokenize("ROS2 is a framework!")
         ['ros2', 'is', 'a', 'framework']
     """
-    return [t for t in re.split(r'[^a-zA-Z0-9]+', text.lower()) if t]
+    tokens = []
+    for t in jieba.lcut(text):
+        t = t.lower().strip()
+        if not t:
+            continue
+        # 只保留含字母/数字/中文的 token，丢弃纯标点/空白
+        if re.search(r'[a-z0-9\u4e00-\u9fff]', t):
+            tokens.append(t)
+    return tokens
 
 
 def _overlap_ratio(tokens_a: List[str], tokens_b: List[str]) -> float:
@@ -219,9 +239,11 @@ def faithfulness(answer: str, contexts: List[str]) -> float:
         return 0.0
     ctx_text = " ".join(contexts)
     ctx_tokens = _tokenize(ctx_text)
+    #print(f"ctx_tokens: {ctx_tokens}")
     supported = 0
     for sent in sentences:
         sent_tokens = _tokenize(sent)
+        #print(f"sent_tokens: {sent_tokens}")
         if not sent_tokens:
             supported += 1  # 空句算有依据
             continue
@@ -249,7 +271,10 @@ def answer_relevancy(answer: str, question: str) -> float:
         >>> answer_relevancy("ROS2 is a robot framework.", "What is ROS2?")
         > 0.5  # "ros2" 重合
     """
-    return _cosine_similarity(_tokenize(question), _tokenize(answer))
+    q_tokens = [t for t in _tokenize(question) if t not in _STOP_WORDS]
+    a_tokens = [t for t in _tokenize(answer) if t not in _STOP_WORDS]
+    return _cosine_similarity(q_tokens, a_tokens)
+    #return _cosine_similarity(_tokenize(question), _tokenize(answer))
 
 
 def context_recall(contexts: List[str], ground_truth: str) -> float:
@@ -273,9 +298,11 @@ def context_recall(contexts: List[str], ground_truth: str) -> float:
     """
     #gt_tokens = _tokenize(ground_truth)
     gt_token = [t for t in _tokenize(ground_truth) if t not in _STOP_WORDS]
+    #print(f"gt_token: {gt_token}")
     #ctx_text = " ".join(contexts)
     #ctx_tokens = _tokenize(ctx_text)
     ctx_tokens = [t for t in _tokenize(" ".join(contexts)) if t not in _STOP_WORDS]
+    #print(f"ctx_tokens: {ctx_tokens}")
     return _overlap_ratio(gt_token, ctx_tokens)
 
 

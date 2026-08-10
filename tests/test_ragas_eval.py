@@ -6,7 +6,11 @@
   - evaluate 批量聚合 + 报告生成
   - 10 组完整样本评测
 """
+import sys
 import math
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import pytest
 from llm_eval.ragas_eval import (
@@ -14,7 +18,7 @@ from llm_eval.ragas_eval import (
     faithfulness, answer_relevancy, context_recall, context_precision,
     evaluate_sample, evaluate, RAGSample, MetricScores,
 )
-from llm_eval.ragas_samples import SAMPLES
+from ragas_samples import SAMPLES
 
 
 # ---------------------------------------------------------------------------
@@ -29,7 +33,8 @@ class TestTokenize:
         assert _tokenize("") == []
 
     def test_numbers(self):
-        assert _tokenize("version 2.5 has 3 parts") == ["version", "2", "5", "has", "3", "parts"]
+        #assert _tokenize("version 2.5 has 3 parts") == ["version", "2", "5", "has", "3", "parts"]
+        assert _tokenize("version 2.5 has 3 parts") == ["version", "2.5", "has", "3", "parts"]
 
     def test_special_chars(self):
         assert _tokenize("hello, world!!!") == ["hello", "world"]
