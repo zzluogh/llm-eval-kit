@@ -1,3 +1,5 @@
+import os
+import json
 """Function Calling 模型适配器 — 统一接口 + 两套模拟模型。(第29课-2, 第31课引用)
 
 统一接口:
@@ -225,3 +227,82 @@ def error_prone_predict(query: str, tools: List[ToolDef]) -> Tuple[str, Dict[str
                 params[key] = val
 
     return tool, params
+
+
+
+# ---------------------------------------------------------------------------
+# 模型C: deepseek_predict — 调用 DeepSeek API 真实大模型
+# ---------------------------------------------------------------------------
+
+# DeepSeek API 配置
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_MODEL = "deepseek-v4-flash"
+
+
+def _convert_tools_to_deepseek(tools):
+    deepseek_tools = []
+    for tool in tools:
+        deepseek_tools.append({
+            'type': 'function',
+            'function': {
+                'name': tool.name,
+                'description': tool.description,
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        param: {'type': 'string', 'description': f'{param} parameter'}
+                        for param in tool.parameters.keys()
+                    },
+                    'required': list(tool.parameters.keys())
+                }
+            }
+        })
+    return deepseek_tools
+
+
+def deepseek_predict(query, tools):
+    if not DEEPSEEK_API_KEY:
+        raise ValueError('DEEPSEEK_API_KEY 环境变量未设置')
+    
+    if not tools:
+        return '', {}
+    
+    try:
+        from openai import OpenAI
+    except ImportError:
+        raise ImportError('请先安装 openai SDK: pip install openai')
+    
+    deepseek_tools = _convert_tools_to_deepseek(tools)
+    
+    client = OpenAI(
+        api_key=DEEPSEEK_API_KEY,
+        base_url=DEEPSEEK_BASE_URL
+    )
+    
+    response = client.chat.completions.create(
+        model=DEEPSEEK_MODEL,
+        messages=[
+            {'role': 'system', 'content': 'You are a knowledge base assistant. When calling tools, follow these rules: 1. query field: copy the user original question directly, do not remove any characters; 2. top_k field: must be integer type, do not add quotes.'},
+            {'role': 'user', 'content': query}
+        ],
+        tools=deepseek_tools,
+        tool_choice='auto',
+        temperature=0.0,
+        extra_body={'thinking': {'type': 'disabled'}}
+    )
+    
+    message = response.choices[0].message
+    
+    if not message.tool_calls:
+        return '', {}
+    
+    tool_call = message.tool_calls[0]
+    tool_name = tool_call.function.name
+    
+    try:
+        params = json.loads(tool_call.function.arguments)
+    except json.JSONDecodeError:
+        params = {}
+    
+    return tool_name, params

@@ -791,3 +791,135 @@ llm-eval-kit:
   bb2fab9 feat: --semantic 参数 (+67%)
   45d3a73 feat: jieba + 停用词 + 流水线 + 五层诊断
 ```
+
+### 3.2.3 End-to-End评测（Layer 2）
+
+**测试集：** 10条真实query（Nav2技术文档）
+
+**测试流程：**
+1. 用户query → DeepSeek决定调用工具
+2. 执行得到大脑API → 返回检索结果（contexts）
+3. DeepSeek基于contexts → 生成最终回答
+4. ragas_eval打分（4个指标）
+
+**优化过程：**
+
+| 阶段 | faithfulness | answer_relevancy | context_recall | context_precision |
+|------|-------------|------------------|----------------|-------------------|
+| 初始（无system prompt） | 0.571 | 0.290 | 0.837 | 0.883 |
+| 优化后（有system prompt） | **1.000** | 0.328 | 0.837 | 0.883 |
+| V4 Pro | **1.000** | 0.335 | 0.837 | 0.867 |
+
+**优化方法：**
+加system prompt限制生成行为：
+
+
+**最终结果：**
+- faithfulness: 0.571 → **1.000** (▲75%)
+- answer_relevancy: 0.290 → **0.328** (▲13%)
+- context_recall: **0.837** (不变)
+- context_precision: **0.883** (不变)
+
+**人工判断：** 10条回答质量好
+
+**结论：**
+- faithfulness大幅提升（从0.571到1.000）
+- answer_relevancy小幅提升（从0.290到0.328）
+- 检索指标不变（因为检索没有优化）
+- V4 Flash和V4 Pro表现几乎一样
+
+### 3.2.3 End-to-End评测（Layer 2）
+
+**测试集：** 10条真实query（Nav2技术文档）
+
+**测试流程：**
+1. 用户query → DeepSeek决定调用工具
+2. 执行得到大脑API → 返回检索结果（contexts）
+3. DeepSeek基于contexts → 生成最终回答
+4. ragas_eval打分（4个指标）
+
+**优化过程：**
+
+| 阶段 | faithfulness | answer_relevancy | context_recall | context_precision |
+|------|-------------|------------------|----------------|-------------------|
+| 初始（无system prompt） | 0.571 | 0.290 | 0.837 | 0.883 |
+| 优化后（有system prompt） | 1.000 | 0.328 | 0.837 | 0.883 |
+| V4 Pro | 1.000 | 0.335 | 0.837 | 0.867 |
+
+**优化方法：**
+加system prompt限制生成行为
+
+**最终结果：**
+- faithfulness: 0.571 → 1.000 (+75%)
+- answer_relevancy: 0.290 → 0.328 (+13%)
+- context_recall: 0.837 (不变)
+- context_precision: 0.883 (不变)
+
+**人工判断：** 10条回答质量好
+
+**结论：**
+- faithfulness大幅提升（从0.571到1.000）
+- answer_relevancy小幅提升（从0.290到0.328）
+- 检索指标不变（因为检索没有优化）
+- V4 Flash和V4 Pro表现几乎一样
+
+### 3.2.4 自动化评测流程
+
+**目标：** 合并RAG评测和工具选择，实现一条命令跑完所有评测
+
+**流程：**
+1. 用户query → DeepSeek决定调用工具
+2. 执行得到大脑API → 返回检索结果（contexts）
+3. DeepSeek基于contexts → 生成最终回答
+4. pipeline_trace诊断（5类失败）
+5. ragas_eval打分（4个指标）
+6. 自动生成报告并保存到JSON
+
+**关键代码：**
+- auto_eval_30.py: 自动化评测脚本
+- 合并了ragas_eval和tool_calling_eval
+
+### 3.2.5 问题query分析
+
+**分析的4个有问题的query：**
+1. Q13: context_recall和context_precision的区别
+2. Q24: ROS2的publish语义
+3. Q28: GitHub Actions CI路径问题
+4. Q29: colcon看不到新加的包
+
+**分析结果：**
+- 4个query的回答都是正确的
+- pipeline_trace的诊断有误判
+- 说明pipeline_trace的检测器需要优化
+
+### 3.2.6 最终优化效果
+
+**30条query评测结果：**
+
+| 指标 | 初始 | 最终 | 提升 |
+|------|------|------|------|
+| faithfulness | 0.571 | 1.000 | +75% |
+| answer_relevancy | 0.290 | 0.346 | +19% |
+| context_recall | 0.837 | 0.790 | -6% |
+| context_precision | 0.883 | 1.000 | +13% |
+| param_accuracy | 60% | 100% | +40% |
+
+**关键发现：**
+1. system prompt是最有效的优化手段
+2. V4 Flash和V4 Pro表现几乎一样
+3. pipeline_trace的检测器需要优化（有误判）
+
+### 3.2.7 简历项目呈现
+
+**项目名称：** RAG应用评测与优化
+
+**工作内容：**
+1. 设计并实现自动化RAG评测流程，整合工具调用、检索、生成、诊断、打分五个环节
+2. 通过优化system prompt，将faithfulness从0.571提升到1.000（+75%）
+3. 优化工具调用参数提取，准确率从60%提升到100%（+40%）
+4. 对比V4 Flash和V4 Pro，证明V4 Flash够用，节省成本
+
+**成果：**
+- 评测效率：从需要分别运行两条流程，优化为一条命令自动完成
+- 回答质量：faithfulness达到100%，所有回答都有检索依据
+- 工具调用：参数提取准确率100%，工具选择正确率100%
