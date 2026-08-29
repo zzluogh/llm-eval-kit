@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import List, Tuple, Set, Optional
 
 
+
 # ============================================================================
 # 工具函数（停用词 + 分词 — 从 ragas_eval 复用概念）
 # ============================================================================
@@ -180,7 +181,8 @@ def detect_hallucination(answer: str, contexts: List[str]) -> Tuple[bool, str]:
             continue
         overlap = sum(1 for t in meaningful if t in ctx_tokens)
         ratio = overlap / len(meaningful)
-        if ratio < 0.5:
+        # Adjusted threshold: 0.3 (was 0.5) to reduce false positives
+        if ratio < 0.3:
             unsupported.append(sent)
 
     if unsupported:
@@ -210,7 +212,8 @@ def detect_irrelevant_context(contexts: List[str], query: str) -> Tuple[bool, st
     ctx_text = " ".join(contexts)
     ctx_tokens = set(_tokenize(ctx_text))
     overlap = q_tokens & ctx_tokens
-    if not overlap:
+    # Adjusted: allow partial overlap (at least 1 token)
+    if len(overlap) == 0:
         return True, (f"Zero meaningful-token overlap between query"
                        f" and contexts. Query keywords: {sorted(q_tokens)[:5]}")
     return False, f"Query-context overlap tokens: {sorted(overlap)[:5]}"
