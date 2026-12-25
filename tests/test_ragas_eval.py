@@ -18,7 +18,7 @@ from llm_eval.ragas_eval import (
     faithfulness, answer_relevancy, context_recall, context_precision,
     evaluate_sample, evaluate, RAGSample, MetricScores,
 )
-from ragas_samples import SAMPLES
+from llm_eval.ragas_samples import SAMPLES
 
 
 # ---------------------------------------------------------------------------
